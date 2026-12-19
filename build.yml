@@ -1,0 +1,83 @@
+name: Build Frosty Desk
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux system libraries
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+      - run: npm install
+
+      - run: npm test
+
+      - name: Build Windows installer
+        if: matrix.os == 'windows-latest'
+        run: npm run build -- --bundles nsis
+
+      - name: Build Linux packages
+        if: matrix.os == 'ubuntu-22.04'
+        run: npm run build -- --bundles deb,appimage
+
+      - name: Collect files with fixed names
+        shell: bash
+        run: |
+          mkdir -p out
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp src-tauri/target/release/bundle/nsis/*-setup.exe out/FrostyDesk-Setup.exe
+          else
+            cp src-tauri/target/release/bundle/deb/*.deb out/FrostyDesk.deb
+            cp src-tauri/target/release/bundle/appimage/*.AppImage out/FrostyDesk.AppImage
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frosty-desk-${{ matrix.os }}
+          path: out/*
+
+  release:
+    # Runs only when you push a version tag such as v1.0.0.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - run: ls -l out
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
